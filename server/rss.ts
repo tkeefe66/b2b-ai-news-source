@@ -48,21 +48,33 @@ async function clearFetchFailures(sourceId: number): Promise<void> {
   }
 }
 
-async function checkAndRemoveFailingSources(): Promise<string[]> {
+// Pauses (never deletes) sources that failed on three distinct days. Deleting
+// was refused by the articles foreign key whenever the source still had
+// articles, so the dead feed stayed active and was refetched forever; a
+// deleted default source would also be re-seeded on the next boot. A paused
+// source keeps its articles, stays visible in Sources and the source report,
+// and can be resumed there. Its failure history is cleared so that a resumed
+// source gets a fresh three days.
+export async function checkAndRemoveFailingSources(): Promise<string[]> {
   const removed: string[] = [];
   try {
     const { rows } = await pool.query(`
       SELECT sff.source_id, s.name, COUNT(DISTINCT sff.failed_date) as failure_days
       FROM source_fetch_failures sff
       JOIN sources s ON s.id = sff.source_id
+      WHERE s.is_active
       GROUP BY sff.source_id, s.name
       HAVING COUNT(DISTINCT sff.failed_date) >= 3
     `);
     for (const row of rows) {
-      console.log(`Auto-removing source "${row.name}" (ID: ${row.source_id}) after ${row.failure_days} days of fetch failures`);
-      await pool.query("DELETE FROM source_fetch_failures WHERE source_id = $1", [row.source_id]);
-      await pool.query("DELETE FROM sources WHERE id = $1", [row.source_id]);
-      removed.push(row.name);
+      try {
+        console.log(`Auto-pausing source "${row.name}" (ID: ${row.source_id}) after ${row.failure_days} days of fetch failures`);
+        await pool.query("UPDATE sources SET is_active = false WHERE id = $1", [row.source_id]);
+        await pool.query("DELETE FROM source_fetch_failures WHERE source_id = $1", [row.source_id]);
+        removed.push(row.name);
+      } catch (err) {
+        console.error(`Error pausing failing source ${row.source_id}:`, err);
+      }
     }
   } catch (err) {
     console.error("Error checking for failing sources:", err);
@@ -154,7 +166,7 @@ export async function fetchAllFeeds(): Promise<{ total: number; errors: number; 
 
   const removed = await checkAndRemoveFailingSources();
   if (removed.length > 0) {
-    console.log(`Auto-removed ${removed.length} failing sources: ${removed.join(", ")}`);
+    console.log(`Auto-paused ${removed.length} failing sources: ${removed.join(", ")}`);
   }
 
   return { total, errors, removed };

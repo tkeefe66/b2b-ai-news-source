@@ -135,12 +135,13 @@ Run with `npx tsx check.ts "$FEED_URL"`, then delete the file.
 
 ## Failure handling and the edit trap
 
-`checkAndRemoveFailingSources` **deletes** a source after 3 distinct days of fetch
-failures. Any successful fetch clears the whole failure record, so intermittent
-5xx is tolerated; a genuinely dead feed disappears from the DB while its
-`DEFAULT_SOURCES` entry remains — and the next boot re-seeds it, restarting the
-cycle. Mark dead feeds `isActive: false` with a trailing comment (`// 404`,
-`// XML parse error`) rather than leaving them to churn.
+`checkAndRemoveFailingSources` **pauses** a source (`is_active = false`) after 3
+distinct days of fetch failures and clears its failure record. Any successful
+fetch clears the whole failure record, so intermittent 5xx is tolerated. A paused
+source keeps its row and its articles, so the boot seeder does not re-add it, and
+it can be resumed from Sources or the source report. Still mark dead feeds
+`isActive: false` with a trailing comment (`// 404`, `// XML parse error`) in
+`DEFAULT_SOURCES`, so a fresh database does not spend three days finding out.
 
 **Editing a `feedUrl` does not update the existing row.** The seeder sees an
 unrecognized URL and inserts a second source; the old one keeps fetching under the
