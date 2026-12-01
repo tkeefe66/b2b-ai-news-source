@@ -420,15 +420,22 @@ export class DatabaseStorage implements IStorage {
     tags: { name: string; displayName: string }[]
   ): Promise<Record<string, FeedTagStatus>> {
     if (tags.length === 0) return {};
-    const rows = await db
-      .insert(feedTags)
-      .values(tags.map((t) => ({ name: t.name, displayName: t.displayName, articleCount: 0 })))
-      .onConflictDoUpdate({
-        target: feedTags.name,
-        // No-op update (re-set the existing displayName) so ON CONFLICT still RETURNs the row.
-        set: { displayName: sql`${feedTags.displayName}` },
-      })
-      .returning();
+    // Read first and insert only names that are new. The previous form was an
+    // ON CONFLICT DO UPDATE no-op used to get RETURNING rows, which rewrote every
+    // tag row for every feed item on every fetch.
+    const names = tags.map((t) => t.name);
+    const select = () => db.select({ name: feedTags.name, status: feedTags.status }).from(feedTags).where(inArray(feedTags.name, names));
+    let rows = await select();
+    if (rows.length < names.length) {
+      const known = new Set(rows.map((r) => r.name));
+      await db
+        .insert(feedTags)
+        .values(tags.filter((t) => !known.has(t.name)).map((t) => ({ name: t.name, displayName: t.displayName, articleCount: 0 })))
+        .onConflictDoNothing({ target: feedTags.name });
+      // Re-read rather than trust RETURNING: a concurrent insert of the same name
+      // returns no row here, and its status must still reach the caller.
+      rows = await select();
+    }
     return Object.fromEntries(rows.map((r) => [r.name, r.status as FeedTagStatus]));
   }
 

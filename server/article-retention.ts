@@ -7,6 +7,8 @@ import * as schema from "@shared/schema";
 const DAY_MS = 86_400_000;
 const ARTICLE_DAYS = 30;
 const RECEIPT_DAYS = 90;
+// Minimum age of a stored receipt before a repeat sighting rewrites it.
+export const RECEIPT_REFRESH_MS = DAY_MS;
 // A transaction lock shared by news insertion and each cleanup batch; the second
 // lock is session-scoped and only excludes overlapping retention jobs.
 const LOCK_NAMESPACE = 724301;
@@ -33,10 +35,24 @@ export async function ingestNewsArticle(
   const keys = identityKeys(article.link, article.sourceId, article.guid);
   return db.transaction(async tx => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(${LOCK_NAMESPACE}, ${WRITE_LOCK})`);
-    const [seen] = await tx.select({ key: schema.articleSeenKeys.keyHash })
-      .from(schema.articleSeenKeys).where(inArray(schema.articleSeenKeys.keyHash, keys)).limit(1);
-    await tx.insert(schema.articleSeenKeys).values(keys.map(keyHash => ({ keyHash, lastSeenAt: now })))
-      .onConflictDoUpdate({ target: schema.articleSeenKeys.keyHash, set: { lastSeenAt: sql`GREATEST(article_seen_keys.last_seen_at, excluded.last_seen_at)` } });
+    // Receipts are written only when they change something. Refreshing every
+    // receipt on every fetch rewrote each row (and its expiry index entry) dozens
+    // of times a day. A missing key is inserted; an existing one is touched only
+    // once its stored time is more than RECEIPT_REFRESH_MS old. Receipts expire
+    // after RECEIPT_DAYS, so a story still in a feed is always refreshed long
+    // before it could expire. The shared lock above serializes this read-then-write.
+    const receipts = await tx.select({ key: schema.articleSeenKeys.keyHash, lastSeenAt: schema.articleSeenKeys.lastSeenAt })
+      .from(schema.articleSeenKeys).where(inArray(schema.articleSeenKeys.keyHash, keys));
+    const seen = receipts.length > 0;
+    const known = new Set(receipts.map(receipt => receipt.key));
+    const missing = keys.filter(key => !known.has(key));
+    const stale = receipts.filter(receipt => receipt.lastSeenAt.getTime() < now.getTime() - RECEIPT_REFRESH_MS).map(receipt => receipt.key);
+    if (missing.length) {
+      await tx.insert(schema.articleSeenKeys).values(missing.map(keyHash => ({ keyHash, lastSeenAt: now }))).onConflictDoNothing();
+    }
+    if (stale.length) {
+      await tx.update(schema.articleSeenKeys).set({ lastSeenAt: now }).where(inArray(schema.articleSeenKeys.keyHash, stale));
+    }
     if (seen || publishedAt.getTime() < now.getTime() - ARTICLE_DAYS * DAY_MS) return undefined;
 
     // Also recognize pre-retention rows that don't have receipts yet.

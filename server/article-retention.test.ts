@@ -127,6 +127,39 @@ describe.skipIf(!connectionString)("article retention in PostgreSQL", () => {
     expect(await ingestNewsArticle(db!, { title: "repeat", link: "https://repeat" }, later)).toBeUndefined();
   });
 
+  it("writes a receipt only when it is new or more than a day old", async () => {
+    // Mutation: refreshing on every sighting rewrites every receipt on every fetch;
+    // never refreshing lets a story that is still in its feed expire and return.
+    const key = async () => (await pool!.query("SELECT last_seen_at, xmin::text AS version FROM article_seen_keys ORDER BY key_hash")).rows;
+    const at = (iso: string) => new Date(iso);
+    expect(await ingestNewsArticle(db!, { title: "new", link: "https://repeat", sourceId: 1, guid: "g1" }, now)).toBeDefined();
+    const first = await key();
+    expect(first).toHaveLength(2);
+    // Seen again 30 minutes and 24 hours later: still a duplicate, rows untouched.
+    expect(await ingestNewsArticle(db!, { title: "new", link: "https://repeat", sourceId: 1, guid: "g1" }, at("2026-10-24T12:30:00Z"))).toBeUndefined();
+    expect(await ingestNewsArticle(db!, { title: "new", link: "https://repeat", sourceId: 1, guid: "g1" }, at("2026-10-25T12:00:00Z"))).toBeUndefined();
+    expect(await key()).toEqual(first);
+    // Past 24 hours: both receipts move forward.
+    expect(await ingestNewsArticle(db!, { title: "new", link: "https://repeat", sourceId: 1, guid: "g1" }, at("2026-10-25T12:00:01Z"))).toBeUndefined();
+    expect((await key()).map(row => row.last_seen_at.toISOString())).toEqual(["2026-10-25T12:00:01.000Z", "2026-10-25T12:00:01.000Z"]);
+    // A new URL for a known GUID adds only the missing link receipt.
+    expect(await ingestNewsArticle(db!, { title: "moved", link: "https://moved", sourceId: 1, guid: "g1" }, at("2026-10-25T13:00:00Z"))).toBeUndefined();
+    expect((await key()).map(row => row.last_seen_at.toISOString()).sort()).toEqual(
+      ["2026-10-25T12:00:01.000Z", "2026-10-25T12:00:01.000Z", "2026-10-25T13:00:00.000Z"]);
+  });
+
+  it("never lets a story that stays in its feed expire, despite day-granular refreshes", async () => {
+    // Mutation: a refresh window at or beyond the 90-day receipt lifetime drops live receipts.
+    let day = now;
+    await ingestNewsArticle(db!, { title: "evergreen", link: "https://evergreen", publishedAt: new Date("2020-01-01") }, day);
+    for (let i = 0; i < 200; i++) {
+      day = new Date(day.getTime() + 12 * 3600_000);
+      expect(await ingestNewsArticle(db!, { title: "evergreen", link: "https://evergreen", publishedAt: day }, day)).toBeUndefined();
+      await runArticleRetention(pool!, { now: day, vacuum: false });
+    }
+    expect((await pool!.query("SELECT count(*)::int AS n FROM article_seen_keys")).rows[0].n).toBe(1);
+  });
+
   it("rolls back deletion if recording an identity fails, then resumes idempotently", async () => {
     // Mutation: separate commits for receipts and deletion can lose dedup history on failure.
     await seed("https://old", "2020-01-01");
