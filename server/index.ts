@@ -15,6 +15,7 @@ import { sql } from "drizzle-orm";
 import { ensureBriefsTable } from "./morning-brief/ensure-table";
 import { startBriefScheduler } from "./morning-brief/scheduler";
 import { runArticleRetention, startArticleRetention } from "./article-retention";
+import { inProcessJobsEnabled, startInProcessJob } from "./in-process-jobs";
 
 const app = express();
 const httpServer = createServer(app);
@@ -105,8 +106,11 @@ export function log(message: string, source = "express") {
     },
     async () => {
       // Install before the long startup feed fetch so a stalled source cannot stop cleanup.
-      startArticleRetention(() => runArticleRetention(pool));
+      startInProcessJob(() => { startArticleRetention(() => runArticleRetention(pool)); });
       log(`serving on port ${port}`);
+      if (!inProcessJobsEnabled()) {
+        log("IN_PROCESS_JOBS is off: feed refresh, Morning Brief, retention and session pruning are left to the scheduled jobs");
+      }
 
       try {
         const { rows: existingCats } = await pool.query("SELECT id FROM news_categories LIMIT 1");
@@ -262,63 +266,67 @@ export function log(message: string, source = "express") {
         if (addedSources > 0) {
           log(`Auto-seeded ${addedSources} new sources (total: ${existingSources.length + addedSources})`);
         }
-        log("Fetching feeds on startup...");
-        const rssResult = await fetchAllFeeds();
-        const newsApiResult = await fetchNewsAPIArticles();
-        const newArticles = rssResult.total + newsApiResult.total;
-        log(`Startup fetch: ${newArticles} new articles (RSS: ${rssResult.total}, NewsAPI: ${newsApiResult.total})`);
-        setLastFeedFetchAt();
-        if (newArticles > 0) {
-          await updateSearchVectors().catch(err => {
-            console.error("Error indexing articles on startup:", err);
-          });
+        if (inProcessJobsEnabled()) {
+          log("Fetching feeds on startup...");
+          const rssResult = await fetchAllFeeds();
+          const newsApiResult = await fetchNewsAPIArticles();
+          const newArticles = rssResult.total + newsApiResult.total;
+          log(`Startup fetch: ${newArticles} new articles (RSS: ${rssResult.total}, NewsAPI: ${newsApiResult.total})`);
+          setLastFeedFetchAt();
+          if (newArticles > 0) {
+            await updateSearchVectors().catch(err => {
+              console.error("Error indexing articles on startup:", err);
+            });
+          }
         }
       } catch (err) {
         console.error("Auto-seed error (non-fatal):", err);
       }
 
-      const RSS_INTERVAL_MS = 30 * 60 * 1000; // 30 minutes
-      const NEWSAPI_INTERVAL_MS = 4 * 60 * 60 * 1000; // 4 hours (free tier: 100 req/day)
+      startInProcessJob(() => {
+        const RSS_INTERVAL_MS = 30 * 60 * 1000; // 30 minutes
+        const NEWSAPI_INTERVAL_MS = 4 * 60 * 60 * 1000; // 4 hours (free tier: 100 req/day)
 
-      setInterval(async () => {
-        try {
-          log("Auto-fetch: starting scheduled RSS refresh...");
-          const rssResult = await fetchAllFeeds();
-          log(`Auto-fetch: ${rssResult.total} new articles from RSS`);
-          setLastFeedFetchAt();
-          if (rssResult.total > 0) {
-            await updateSearchVectors().catch(err => {
-              console.error("Auto-fetch: error indexing articles:", err);
-            });
+        setInterval(async () => {
+          try {
+            log("Auto-fetch: starting scheduled RSS refresh...");
+            const rssResult = await fetchAllFeeds();
+            log(`Auto-fetch: ${rssResult.total} new articles from RSS`);
+            setLastFeedFetchAt();
+            if (rssResult.total > 0) {
+              await updateSearchVectors().catch(err => {
+                console.error("Auto-fetch: error indexing articles:", err);
+              });
+            }
+          } catch (err) {
+            console.error("Auto-fetch RSS error (non-fatal):", err);
           }
-        } catch (err) {
-          console.error("Auto-fetch RSS error (non-fatal):", err);
-        }
-      }, RSS_INTERVAL_MS);
+        }, RSS_INTERVAL_MS);
 
-      setInterval(async () => {
-        try {
-          log("Auto-fetch: starting scheduled NewsAPI refresh...");
-          const newsApiResult = await fetchNewsAPIArticles();
-          log(`Auto-fetch: ${newsApiResult.total} new articles from NewsAPI (${newsApiResult.errors} errors)`);
-          if (newsApiResult.total > 0) {
-            await updateSearchVectors().catch(err => {
-              console.error("Auto-fetch: error indexing NewsAPI articles:", err);
-            });
+        setInterval(async () => {
+          try {
+            log("Auto-fetch: starting scheduled NewsAPI refresh...");
+            const newsApiResult = await fetchNewsAPIArticles();
+            log(`Auto-fetch: ${newsApiResult.total} new articles from NewsAPI (${newsApiResult.errors} errors)`);
+            if (newsApiResult.total > 0) {
+              await updateSearchVectors().catch(err => {
+                console.error("Auto-fetch: error indexing NewsAPI articles:", err);
+              });
+            }
+          } catch (err) {
+            console.error("Auto-fetch NewsAPI error (non-fatal):", err);
           }
-        } catch (err) {
-          console.error("Auto-fetch NewsAPI error (non-fatal):", err);
-        }
-      }, NEWSAPI_INTERVAL_MS);
+        }, NEWSAPI_INTERVAL_MS);
 
-      log(`Auto-fetch scheduled: RSS every ${RSS_INTERVAL_MS / 60000} min, NewsAPI every ${NEWSAPI_INTERVAL_MS / 3600000} hrs`);
+        log(`Auto-fetch scheduled: RSS every ${RSS_INTERVAL_MS / 60000} min, NewsAPI every ${NEWSAPI_INTERVAL_MS / 3600000} hrs`);
+      });
 
       ensureBriefsTable()
         .catch(err => {
           console.error("Failed to ensure briefs table (non-fatal):", err);
         })
         .finally(() => {
-          startBriefScheduler();
+          startInProcessJob(startBriefScheduler);
         });
     },
   );

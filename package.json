@@ -7,6 +7,8 @@
     "dev": "NODE_ENV=development tsx server/index.ts",
     "build": "tsx script/build.ts",
     "start": "NODE_ENV=production node dist/index.cjs",
+    "job:ingest": "NODE_ENV=production node dist/ingest-job.cjs",
+    "job:brief": "NODE_ENV=production node dist/brief-job.cjs",
     "check": "tsc",
     "test": "vitest run",
     "db:push": "drizzle-kit push"

@@ -4,6 +4,7 @@ import type { Express } from "express";
 import { createServer, type Server } from "http";
 import { storage } from "./storage";
 import { pool } from "./db";
+import { inProcessJobsEnabled } from "./in-process-jobs";
 import { fetchAllFeeds, fetchFeedArticles, DEFAULT_SOURCES } from "./rss";
 import { fetchNewsAPIArticles, seedDefaultNewsapiQueries } from "./newsapi";
 import { insertSourceSchema, insertKnowledgeEntrySchema, insertPendingKnowledgeSchema, insertProductFeatureSchema, insertNewsapiQuerySchema, insertTrendWatchlistSchema, FEED_TAG_STATUSES, TAG_SURFACE_THRESHOLD, type FeedTagStatus, type Article } from "@shared/schema";
@@ -731,8 +732,14 @@ Respond with ONLY the category name, nothing else.`,
     }
   });
 
-  app.get("/api/fetch-feeds/status", (_req, res) => {
-    res.json({ lastFetchedAt: lastFeedFetchAt });
+  app.get("/api/fetch-feeds/status", async (_req, res) => {
+    // With IN_PROCESS_JOBS off the scheduled ingest job fetches feeds in another
+    // process, so this process's in-memory stamp is empty until a manual refresh.
+    if (lastFeedFetchAt || inProcessJobsEnabled()) { res.json({ lastFetchedAt: lastFeedFetchAt }); return; }
+    try {
+      const { rows } = await pool.query("SELECT max(last_fetched_at) AS at FROM sources");
+      res.json({ lastFetchedAt: rows[0]?.at ? new Date(rows[0].at).toISOString() : null });
+    } catch { res.json({ lastFetchedAt: null }); }
   });
 
   app.post("/api/fetch-feeds", async (_req, res) => {

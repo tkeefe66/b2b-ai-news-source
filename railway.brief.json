@@ -1,0 +1,9 @@
+{
+  "$schema": "https://railway.com/railway.schema.json",
+  "build": { "buildCommand": "npm run check && npm run test && npm run build" },
+  "deploy": {
+    "startCommand": "npm run job:brief",
+    "cronSchedule": "10,25,40 12-14 * * 1-5",
+    "restartPolicyType": "NEVER"
+  }
+}

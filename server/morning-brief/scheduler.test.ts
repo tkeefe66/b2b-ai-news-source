@@ -237,3 +237,26 @@ describe("briefTick re-entrancy guard", () => {
     expect(send).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("briefTick fired more than once a day (scheduled job)", () => {
+  it("does nothing once today's brief is sent, and nothing before the configured hour", async () => {
+    // Mutation: without the per-date "done" check a second scheduled firing sends a second email.
+    const compose = vi.fn();
+    const send = vi.fn();
+    vi.mocked(storage.createBrief).mockClear();
+    vi.mocked(storage.updateBrief).mockClear();
+    for (const status of ["sent", "sent_fallback"]) {
+      vi.mocked(storage.getRealBriefByDate).mockResolvedValue(row({ status }));
+      await briefTick(new Date("2024-01-01T12:00:00Z"), { compose, send });
+    }
+    // 12:10 UTC on a winter weekday is 06:10 in Chicago: before the 7:00 brief.
+    vi.mocked(storage.getRealBriefByDate).mockClear();
+    vi.mocked(getRuntimeBriefConfig).mockResolvedValueOnce(cfg);
+    await briefTick(new Date("2026-12-01T12:10:00Z"), { compose, send });
+    expect(storage.getRealBriefByDate).not.toHaveBeenCalled();
+    expect(compose).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    expect(storage.createBrief).not.toHaveBeenCalled();
+    expect(storage.updateBrief).not.toHaveBeenCalled();
+  });
+});

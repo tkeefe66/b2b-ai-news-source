@@ -4,6 +4,11 @@ const pool = new pg.Pool({
   connectionString: process.env.DATABASE_URL,
 });
 
+/** For run-once jobs: release this module's pool so the process can exit. */
+export async function closeSearchPool(): Promise<void> {
+  await pool.end();
+}
+
 export async function initializeVectorSupport(): Promise<void> {
   const client = await pool.connect();
   try {

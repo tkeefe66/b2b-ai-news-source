@@ -2,6 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { Express, Request, RequestHandler } from "express";
 import session from "express-session";
 import connectPgSimple from "connect-pg-simple";
+import { sessionPruneOptions } from "./in-process-jobs";
 import type { Pool } from "pg";
 import { google } from "googleapis";
 
@@ -90,7 +91,7 @@ export function installAuth(app: Express, pool: Pool): RequestHandler {
   }
   const cookieName = config.secure ? "__Host-b2b.sid" : "b2b.sid";
   const PgStore = connectPgSimple(session);
-  const store = new PgStore({pool, tableName:"auth_sessions",createTableIfMissing:false});
+  const store = new PgStore({pool, tableName:"auth_sessions",createTableIfMissing:false, ...sessionPruneOptions()});
   store.on("error", () => console.error("[auth] Session store operation failed"));
   app.use(session({
     name:cookieName,secret:config.sessionSecret,store,resave:false,saveUninitialized:false,

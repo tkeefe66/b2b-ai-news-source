@@ -47,19 +47,21 @@ async function buildAll() {
   ];
   const externals = allDeps.filter((dep) => !allowlist.includes(dep));
 
-  await esbuild({
-    entryPoints: ["server/index.ts"],
-    platform: "node",
+  const shared = {
+    platform: "node" as const,
     bundle: true,
-    format: "cjs",
-    outfile: "dist/index.cjs",
+    format: "cjs" as const,
     define: {
       "process.env.NODE_ENV": '"production"',
     },
     minify: true,
     external: externals,
-    logLevel: "info",
-  });
+    logLevel: "info" as const,
+  };
+  await esbuild({ ...shared, entryPoints: ["server/index.ts"], outfile: "dist/index.cjs" });
+  // Run-once entrypoints for scheduled services (see replit.md, "Scheduled jobs").
+  await esbuild({ ...shared, entryPoints: ["server/jobs/ingest-main.ts"], outfile: "dist/ingest-job.cjs" });
+  await esbuild({ ...shared, entryPoints: ["server/jobs/brief-main.ts"], outfile: "dist/brief-job.cjs" });
   // Keep pdf-parse external: its CJS entry resolves its own PDF.js worker assets.
   // The parser runs in a bounded child process beside the production server bundle.
   await copyFile("server/pdf-worker.cjs", "dist/pdf-worker.cjs");
